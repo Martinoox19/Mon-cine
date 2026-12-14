@@ -141,7 +141,7 @@ function render2(){if(tab!=="cat"||cat.open||!results)return;
  results.replaceChildren(...[h("div",{class:"grid"},...cat.items.map(x=>{const m=meta(x,cat.type),f=films.find(f=>same(f,m));
    return h("button",{onclick:()=>openItem(m,x.overview)},m.poster?h("img",{alt:"",loading:"lazy",src:"https://image.tmdb.org/t/p/w342"+m.poster}):h("div",{class:"ph"}),(f?(f.status==="seen"?"✓ ":"🍿 "):"")+m.title+(m.year?" ("+m.year+")":""))})),
   cat.err?h("p",{class:"sub"},cat.err):cat.loading?h("p",{class:"sub"},"Chargement…"):!cat.items.length?h("p",{class:"sub"},"Aucun résultat."):cat.more?h("button",{class:"main",onclick:()=>load(true)},"Voir plus"):null].filter(Boolean))}
-async function openItem(m,overview){const o={m,overview,where:null,sagas:[]};cat.open=o;tab="cat";render();scrollTo(0,0);loadSaga(o);
+async function openItem(m,overview){const o={m,overview,where:null,sagas:[],from:tab==="cat"&&cat.open?cat.open.from:tab};cat.open=o;tab="cat";render();scrollTo(0,0);loadSaga(o);
  if(!overview)tmdb("/"+kind(m.type)+"/"+m.tmdb,{}).then(d=>{o.overview=d.overview;if(cat.open===o&&tab==="cat")render()}).catch(()=>{});
  try{const p=(await tmdb("/"+kind(m.type)+"/"+m.tmdb+"/watch/providers",{})).results.FR;o.where=((p&&p.flatrate)||[]).map(v=>v.provider_name)}catch(e){o.where=false}
  if(cat.open===o&&tab==="cat")render()}
@@ -156,7 +156,7 @@ function sagaCard(o,g){const cur=g.list.findIndex(x=>x.id===o.m.tmdb),rows=g.lis
  return h("details",{class:"card"},h("summary",null,h("strong",null,g.name)," · "+rows.filter(r=>r.seen).length+"/"+rows.length+" vus",missed?h("div",{class:"sub"},missed+" sorti(s) avant celui-ci non vu(s)"):null),
   ...rows.map(r=>h("button",{class:"line",onclick:()=>openItem(r.m,r.x.overview)},r.icon+"  "+r.m.title+" ("+r.m.year+")"+(r.i===cur?" ←":""))))}
 function detail(){const{m,overview,where,sagas}=cat.open,f=films.find(x=>same(x,m)),t=taste(m.genres),plat=where&&where.length?canon(where[0]):"";
- return[h("button",{onclick:()=>{cat.open=null;render()}},"← Retour"),
+ return[h("button",{onclick:()=>{tab=cat.open.from;cat.open=null;render()}},"← Retour"),
   h("div",{class:"row",style:"margin-top:12px"},m.poster?h("img",{class:"big",alt:"",src:"https://image.tmdb.org/t/p/w342"+m.poster}):null,
    h("div",null,h("h1",null,m.title),h("div",{class:"sub"},[m.year,m.type,m.genres.join(", ")].filter(Boolean).join(" · ")))),
   h("div",{class:"card"},h("div",{class:"badge"},t.label),t.why?h("div",{class:"sub"},t.why):null),
@@ -201,7 +201,35 @@ async function recommend(){const liked=films.filter(f=>f.status==="seen"&&(f.moo
   recos=best;if(!best.length)recoErr="Pas encore assez d'avis pour proposer."}
  catch(e){recoErr=e.message==="401"?"Clé TMDB refusée : vérifie-la dans Réglages.":"Connexion à TMDB impossible."}
  busy=false;render()}
-function recoView(){return[h("h1",null,"Idées"),h("div",{class:"sub"},"Titres proches de ceux que tu as aimés."),
+let night={type:"Film",want:{},prov:"",short:false,pool:[],at:0,loading:false,msg:"",n:0};
+function reset(){night.pool=[];night.at=0;night.msg="";night.loading=false;night.n++}
+async function tonight(){const n=++night.n,t=night.type;night.loading=true;night.msg="";night.pool=[];night.at=0;render();
+ try{await genres(t);const yes=Object.keys(night.want).filter(k=>night.want[k]>0),no=Object.keys(night.want).filter(k=>night.want[k]<0);
+  const p={sort_by:"popularity.desc","vote_count.gte":t==="Film"?300:100,"vote_average.gte":6.3};
+  if(yes.length)p.with_genres=yes.join("|");if(no.length)p.without_genres=no.join(",");
+  if(night.short&&t==="Film")Object.assign(p,{"with_runtime.lte":120,"with_runtime.gte":60});
+  if(night.prov){const ids=(await providers(t)).filter(v=>PROV[night.prov].test(v.provider_name)).map(v=>v.provider_id);if(!ids.length)throw new Error("prov");Object.assign(p,{with_watch_providers:ids.join("|"),watch_region:"FR",with_watch_monetization_types:"flatrate"})}
+  let all=[];for(let page=1;page<=3;page++){const r=await tmdb("/discover/"+kind(t),{...p,page});all=all.concat(r.results);if(page>=r.total_pages)break}
+  if(n!==night.n)return;
+  // priorité : contente le plus d'envies, puis tes goûts et la note, avec un peu de hasard
+  night.pool=all.map(x=>{const m=meta(x,t),f=films.find(f=>same(f,m)),hit=(x.genre_ids||[]).filter(i=>yes.includes(String(i))).length;
+    return{x,m,f,score:hit*3+taste(m.genres).s+(x.vote_average||0)/3+(f?1:0)+Math.random()}}).filter(c=>!c.f||c.f.status!=="seen").sort((a,b)=>b.score-a.score);
+  if(!night.pool.length)night.msg="Rien avec ces critères : retire un refus ou la plateforme."}
+ catch(e){if(n!==night.n)return;night.msg=e.message==="401"?"Clé TMDB refusée.":e.message==="prov"?"Plateforme indisponible dans TMDB.":"Connexion à TMDB impossible."}
+ night.loading=false;refresh()}
+function tonightView(){const t=night.type;if(!G[t])genres(t).then(()=>{if(tab==="reco")refresh()}).catch(()=>{});
+ return[h("h2",null,"Ce soir, on regarde quoi ?"),chips(["Film","Série"],t,v=>{night.type=v;night.want={};reset()}),
+  h("h2",null,"Envies du groupe (1 appui = envie, 2 = surtout pas)"),
+  h("div",{class:"chips"},...(G[t]||[]).map(g=>{const v=night.want[g.id]||0;return h("button",{class:v>0?"plus":v<0?"minus":"",onclick:()=>{if(!v)night.want[g.id]=1;else if(v>0)night.want[g.id]=-1;else delete night.want[g.id];reset();render()}},(v>0?"+ ":v<0?"− ":"")+g.name)})),
+  select("Plateforme",[["","Toutes plateformes"],...Object.keys(PROV).map(k=>[k,k])],night.prov,v=>{night.prov=v;reset();render()}),
+  t==="Film"?h("div",{class:"chips",style:"margin-top:8px"},h("button",{class:night.short?"sel":"",onclick:()=>{night.short=!night.short;reset();render()}},"2 h maximum")):null,
+  h("button",{class:"main",onclick:()=>{if(!night.loading)tonight()}},night.loading?"Recherche…":"Proposer 2 titres"),
+  night.msg?h("p",{class:"sub"},night.msg):null,
+  ...night.pool.slice(night.at,night.at+2).map(({x,m,f})=>h("div",{class:"card"},h("div",{class:"row"},m.poster?h("img",{class:"poster",alt:"",src:"https://image.tmdb.org/t/p/w154"+m.poster}):null,
+    h("div",null,h("strong",null,m.title+(m.year?" ("+m.year+")":"")),h("div",{class:"sub"},m.genres.join(", ")),h("div",{class:"sub"},"Note TMDB : "+(x.vote_average||0).toFixed(1)+"/10"+(f?" · dans ta liste À voir":"")))),
+   h("div",{class:"acts"},h("button",{onclick:()=>openItem(m,x.overview)},"Voir la fiche")))),
+  night.pool.length>2?h("button",{class:"main",style:"background:none;color:var(--acc)",onclick:()=>{night.at=night.at+2<night.pool.length?night.at+2:0;render()}},"Deux autres"):null]}
+function recoView(){return[h("h1",null,"Idées"),...(tmdbKey()?tonightView():[]),h("h2",null,"Pour toi seul"),h("div",{class:"sub"},"Titres proches de ceux que tu as aimés."),
   tmdbKey()?h("button",{class:"main",onclick:()=>{if(!busy)recommend()}},busy?"Recherche…":"Trouver des titres"):h("p",{class:"sub"},"Ajoute ta clé TMDB gratuite dans Réglages, ou demande à Claude."),
   h("button",{class:"main",style:"background:none;color:var(--acc)",onclick:askClaude},"Copier mes avis pour Claude"),
   recoErr&&h("p",{class:"sub"},recoErr),
